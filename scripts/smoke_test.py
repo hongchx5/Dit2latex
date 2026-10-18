@@ -48,7 +48,10 @@ def _build_pipe(use_caption, use_local_enhance=False, local_enhance_kernel=3):
     heads = 3
     vae = OfflineVAE(latent_dim=4, f=8).to(DEV)
     style_enc = OfflineStyleEncoder(feature_dim=H).to(DEV)
-    cap_enc = CaptionEncoder(vocab_size=112, hidden_dim=H, max_len=256, num_layers=1, num_heads=heads).to(DEV) if use_caption else None
+    cap_enc = CaptionEncoder(
+        vocab_size=112, hidden_dim=H, max_len=256, num_layers=1,
+        num_heads=heads, dropout=0.1, max_depth=8,
+    ).to(DEV) if use_caption else None
     dit = DiT(hidden_dim=H, num_heads=heads, depth=3, patch_size=2, in_channels=8, out_channels=8,
               latent_dim=4, context_dim=H, use_caption=use_caption,
               local_enhance=use_local_enhance,
@@ -57,7 +60,8 @@ def _build_pipe(use_caption, use_local_enhance=False, local_enhance_kernel=3):
     pipe = DiTtolatexPipeline(
         vae=vae, style_encoder=style_enc, caption_encoder=cap_enc, dit=dit,
         noise_schedule=ns, perceptual_loss=FakePerceptual(),
-        perceptual_loss_weight=0.0, cfg_dropout_rate=0.1, device=str(DEV),
+        perceptual_loss_weight=0.0, cfg_dropout_rate=0.1,
+        structure_loss_weight=0.05, device=str(DEV),
     ).to(DEV)
     return pipe
 
@@ -109,7 +113,7 @@ def test_fit_bucket():
         sampler = FitDistributedSampler(ds, batch_size=2, num_replicas=1, rank=0, seed=42)
         loader = DataLoader(ds, batch_size=None, sampler=sampler, collate_fn=bucket_collate)
         seen_sizes = set()
-        for I_p, I_s, I_t, buckets, _, _ in loader:
+        for I_p, I_s, I_t, buckets, _, _, _, _, _ in loader:
             h, w = I_p.shape[2], I_p.shape[3]
             seen_sizes.add((h, w))
             assert I_p.shape == I_t.shape
@@ -144,10 +148,15 @@ def test_caption_on():
     I_t = torch.rand(B, 3, 128, 256, device=DEV) * 2 - 1
     I_s = [torch.rand(3, 224, 224, device=DEV) * 2 - 1 for _ in range(B)]
     cap_ids = torch.randint(0, 112, (B, L), device=DEV)
-    outs = pipe(I_p, I_s, I_t, cap_ids, cap_mask)
+    cap_depth = torch.randint(0, 9, (B, L), device=DEV)
+    cap_roles = (torch.rand(B, L, 6, device=DEV) > 0.7).long()
+    cap_types = torch.randint(0, 6, (B, L), device=DEV)
+    outs = pipe(I_p, I_s, I_t, cap_ids, cap_mask, cap_depth, cap_roles, cap_types)
     assert torch.isfinite(outs["loss"])
+    assert torch.isfinite(outs["structure_loss"])
     outs["loss"].backward()
     assert pipe.caption_encoder.token_embed.weight.grad is not None
+    assert pipe.caption_encoder.depth_head.weight.grad is not None
     pipe.zero_grad()
     print(f"[2] caption ON: DiT + pipeline forward/backward OK (loss={outs['loss'].item():.4f})")
 
@@ -185,7 +194,8 @@ def test_caption_off():
     I_s = [torch.rand(3, 224, 224, device=DEV) * 2 - 1 for _ in range(B)]
     cap_ids = torch.zeros(B, 1, dtype=torch.long, device=DEV)
     cap_mask = torch.ones(B, 1, dtype=torch.bool, device=DEV)
-    outs = pipe(I_p, I_s, I_t, cap_ids, cap_mask)
+    zeros = torch.zeros(B, 1, dtype=torch.long, device=DEV)
+    outs = pipe(I_p, I_s, I_t, cap_ids, cap_mask, zeros, zeros.unsqueeze(-1).expand(B, 1, 6), zeros)
     assert torch.isfinite(outs["loss"])
     outs["loss"].backward()
     pipe.zero_grad()
@@ -247,11 +257,117 @@ def test_local_enhance():
     print("[4] local enhance: disabled/identity/forward/backward OK")
 
 
+def test_tokenizer_structure():
+    from data.latex_tokenizer import ROLE_FRAC_DEN, ROLE_FRAC_NUM, ROLE_SUP, parse_structure, tokenize_latex
+
+    compact = r"x^{\frac{\frac{v}{y}}{z}}"
+    spaced = r"x ^ { \frac { \frac { v } { y } } { z } }"
+    assert tokenize_latex(compact) == tokenize_latex(spaced)
+
+    tokens = tokenize_latex(compact)
+    depth, roles, types = parse_structure(tokens)
+    v_idx = tokens.index("v")
+    y_idx = tokens.index("y")
+    assert roles[v_idx][ROLE_SUP] == 1 and roles[v_idx][ROLE_FRAC_NUM] == 1
+    assert roles[y_idx][ROLE_SUP] == 1 and roles[y_idx][ROLE_FRAC_DEN] == 1
+    assert depth[v_idx] == 3 and depth[y_idx] == 3
+    assert all(len(r) == 6 for r in roles) and len(types) == len(tokens)
+
+    assert tokenize_latex(r"\dfrac{a}{b}") == tokenize_latex(r"\frac{a}{b}")
+    assert tokenize_latex(r"\left( x \right)") == ["(", "x", ")"]
+    print("[5] tokenizer/structure: compact==spaced, roles/depth OK")
+
+
+def test_caption_encoder_structure():
+    from models.caption_encoder import CaptionEncoder
+
+    B, L, H, heads = 2, 9, 96, 3
+    enc = CaptionEncoder(vocab_size=112, hidden_dim=H, max_len=32, num_layers=2,
+                         num_heads=heads, dropout=0.1).to(DEV)
+    ids = torch.randint(2, 112, (B, L), device=DEV)
+    mask = torch.zeros(B, L, dtype=torch.bool, device=DEV)
+    mask[:, 7:] = True
+    depth = torch.randint(0, 9, (B, L), device=DEV)
+    roles = (torch.rand(B, L, 6, device=DEV) > 0.7).long()
+    types = torch.randint(0, 6, (B, L), device=DEV)
+
+    plain = enc(ids, mask)
+    seq, aux = enc(ids, mask, depth, roles, types, return_aux=True)
+    assert plain.shape == seq.shape == (B, L, H)
+    assert torch.isfinite(seq).all() and torch.isfinite(aux["depth_logits"]).all()
+    (seq.mean() + aux["depth_logits"].mean() + aux["role_logits"].mean()).backward()
+    for name in ("depth_embed", "type_embed", "role_embed", "depth_head", "role_head"):
+        module = getattr(enc, name)
+        assert module.weight.grad is not None, f"{name} missing gradient"
+    print("[6] caption encoder: structure/no-structure forward + gradients OK")
+
+
+def test_collate_structure():
+    from data.dataset import bucket_collate
+    from data.latex_tokenizer import EncodedCaption
+
+    I = torch.zeros(2, 3, 16, 16)
+    batch = [
+        (I[0], "s0", I[0], (16, 16), EncodedCaption([2, 3], [0, 1], [[0, 0, 1, 0, 0, 0], [1, 0, 0, 0, 0, 0]], [4, 0])),
+        (I[1], "s1", I[1], (16, 16), EncodedCaption([4], [2], [[0, 0, 0, 1, 0, 0]], [5])),
+    ]
+    out = bucket_collate(batch)
+    assert len(out) == 9
+    _, _, _, _, ids, mask, depth, roles, types = out
+    assert ids.shape == (2, 2) and roles.shape == (2, 2, 6)
+    assert mask.tolist() == [[False, False], [False, True]]
+    assert depth[1].tolist() == [2, 0] and types[0].tolist() == [4, 0]
+    print("[7] bucket_collate: 9-tuple padding/mask/structure OK")
+
+
+def test_checkpoint_caption_guard():
+    from train.checkpoint import load_checkpoint
+
+    pipe = _build_pipe(use_caption=True)
+    state = {k: v for k, v in pipe.state_dict().items() if not k.startswith("caption_encoder.")}
+    path = os.path.join(tempfile.mkdtemp(prefix="ckpt_guard_"), "old.pt")
+    torch.save({"model_state_dict": state, "step": 0}, path)
+    try:
+        try:
+            load_checkpoint(path, pipe, device=str(DEV))
+        except RuntimeError as exc:
+            assert "caption encoder" in str(exc)
+            print("[8] checkpoint: missing caption weights rejected explicitly")
+        else:
+            raise AssertionError("expected missing caption weights to raise")
+    finally:
+        shutil.rmtree(os.path.dirname(path), ignore_errors=True)
+
+
+def test_inferencer_caption_encoding():
+    from config.config_loader import Config
+    from inference.inferencer import Inferencer
+
+    cfg = Config()
+    cfg.mode.device = str(DEV)
+    cfg.data.dictionary_path = os.path.join(PROJ, "data", "dictionary.txt")
+    pipe = _build_pipe(use_caption=True)
+    inferencer = Inferencer(cfg, pipe)
+
+    compact = r"\frac{x^{2}+\sqrt[3]{y}}{\sum_{i=1}^{n} a_{i} b_{i}}"
+    spaced = r"\frac { x ^ { 2 } + \sqrt [ 3 ] { y } } { \sum _ { i = 1 } ^ { n } a _ { i } b _ { i } }"
+    seq_c, mask_c = inferencer._make_caption(compact)
+    seq_s, mask_s = inferencer._make_caption(spaced)
+    assert seq_c.shape == seq_s.shape and mask_c.shape == mask_s.shape
+    assert torch.isfinite(seq_c).all() and torch.isfinite(seq_s).all()
+    print(f"[9] inferencer caption: compact/spaced shapes {tuple(seq_c.shape)} OK")
+
+
 def main():
     test_fit_bucket()
     test_caption_on()
     test_caption_off()
     test_local_enhance()
+    test_tokenizer_structure()
+    test_caption_encoder_structure()
+    test_collate_structure()
+    test_checkpoint_caption_guard()
+    test_inferencer_caption_encoding()
     print("\nALL FIT + CAPTION-SWITCH SMOKE TESTS PASSED")
 
 

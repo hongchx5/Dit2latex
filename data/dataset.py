@@ -21,7 +21,8 @@ from torch.utils.data import Dataset
 from PIL import Image
 
 from data.buckets import fit_size_to_patch_budget, fit_transform_pil
-from models.caption_encoder import build_vocab, encode_caption_string, PAD_ID
+from models.caption_encoder import build_vocab, PAD_ID
+from data.latex_tokenizer import EncodedCaption, encode_caption
 
 
 def _seed_from_key(key: str) -> int:
@@ -58,6 +59,8 @@ class HandwrittenFormulaDataset(Dataset):
         caption_path: Optional[str] = None,
         dictionary_path: Optional[str] = None,
         use_caption: bool = True,
+        caption_max_len: int = 256,
+        caption_max_depth: int = 8,
     ):
         super().__init__()
         self.data_root = Path(data_root)
@@ -69,6 +72,8 @@ class HandwrittenFormulaDataset(Dataset):
         self.drop_last = drop_last
         self.seed = seed
         self.use_caption = use_caption
+        self.caption_max_len = caption_max_len
+        self.caption_max_depth = caption_max_depth
         self.repeats_per_image = repeats_per_image
         self.styles_per_repeat = styles_per_repeat
         self.style_as_tensor = style_as_tensor
@@ -126,7 +131,7 @@ class HandwrittenFormulaDataset(Dataset):
             raise RuntimeError("No print images left after FiT filtering")
 
         self.token2id: Dict[str, int] = {}
-        self.caption_dict: Dict[str, List[int]] = {}
+        self.caption_dict: Dict[str, EncodedCaption] = {}
         if use_caption and dictionary_path is not None and os.path.exists(dictionary_path):
             self.token2id, _ = build_vocab(dictionary_path)
         if use_caption and caption_path is not None and os.path.exists(caption_path):
@@ -147,14 +152,16 @@ class HandwrittenFormulaDataset(Dataset):
                 line = line.rstrip("\n").strip()
                 if not line:
                     continue
-                if "\t" in line:
-                    name, formula = line.split("\t", 1)
-                else:
-                    parts = line.split()
-                    if len(parts) < 2:
-                        continue
-                    name, formula = parts[0], " ".join(parts[1:])
-                self.caption_dict[name] = encode_caption_string(formula, self.token2id)
+                parts = line.split(None, 1)
+                if len(parts) < 2:
+                    continue
+                name, formula = parts[0], parts[1]
+                self.caption_dict[name] = encode_caption(
+                    formula,
+                    self.token2id,
+                    max_len=self.caption_max_len,
+                    max_depth=self.caption_max_depth,
+                )
                 matched += 1
 
         missing = sum(1 for n in self.print_images if _stem(n) not in self.caption_dict)
@@ -262,9 +269,12 @@ class HandwrittenFormulaDataset(Dataset):
         rng_refs.shuffle(candidates)
         I_s = self._load_style_image(style_dir / candidates[ref_idx % len(candidates)])
 
-        caption_ids = self.caption_dict.get(_stem(img_name), []) if self.use_caption else []
+        caption = (
+            self.caption_dict.get(_stem(img_name), EncodedCaption())
+            if self.use_caption else EncodedCaption()
+        )
 
-        return I_p, I_s, I_t, bucket, caption_ids
+        return I_p, I_s, I_t, bucket, caption
 
     def __getitem__(self, idx):
         """
@@ -284,21 +294,27 @@ def bucket_collate(batch):
     buckets = torch.tensor([list(b[3]) for b in batch], dtype=torch.long)
     I_s = [b[1] for b in batch]
 
-    caption_ids = [b[4] for b in batch]
-    max_len = max((len(c) for c in caption_ids), default=0)
+    captions = [b[4] for b in batch]
+    max_len = max((len(c) for c in captions), default=0)
     max_len = max(max_len, 1)
 
     padded = torch.full((len(batch), max_len), PAD_ID, dtype=torch.long)
+    depth = torch.zeros((len(batch), max_len), dtype=torch.long)
+    roles = torch.zeros((len(batch), max_len, 6), dtype=torch.long)
+    types = torch.zeros((len(batch), max_len), dtype=torch.long)
     mask = torch.ones((len(batch), max_len), dtype=torch.bool)
-    for i, c in enumerate(caption_ids):
+    for i, c in enumerate(captions):
         L = len(c)
         if L > 0:
-            padded[i, :L] = torch.tensor(c[:L], dtype=torch.long)
+            padded[i, :L] = torch.tensor(c.token_ids[:L], dtype=torch.long)
+            depth[i, :L] = torch.tensor(c.depth_ids[:L], dtype=torch.long)
+            roles[i, :L] = torch.tensor(c.role_flags[:L], dtype=torch.long)
+            types[i, :L] = torch.tensor(c.type_ids[:L], dtype=torch.long)
             mask[i, :L] = False
         else:
             mask[i, 0] = False
 
-    return I_p, I_s, I_t, buckets, padded, mask
+    return I_p, I_s, I_t, buckets, padded, mask, depth, roles, types
 
 
 # ── 动态 batch Sampler ──────────────────────────────────────────────

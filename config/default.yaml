@@ -29,8 +29,12 @@ model:
 
   caption:
     enabled: true        # 是否载入 caption embed（false 则不创建 CaptionEncoder/caption cross-attn）
-    num_layers: 2        # caption TransformerEncoder 层数
-    max_len: 256        # caption 最大 token 长度
+    num_layers: 4        # caption TransformerEncoder 层数
+    max_len: 256         # caption 最大 token 长度
+    dropout: 0.1         # caption encoder dropout
+    max_depth: 8         # 括号深度上限（depth embedding 为 max_depth+1 类）
+    use_rope: true       # 自注意力使用 1D RoPE
+    structure_loss_weight: 0.05   # 结构辅助损失权重
 
 training:
   total_steps: 450000

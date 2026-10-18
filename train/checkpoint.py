@@ -8,6 +8,27 @@ import torch
 import torch.nn as nn
 
 
+def load_model_state(model: nn.Module, state: Dict[str, torch.Tensor], strict: bool = True):
+    """Load a model state dict and fail loudly on missing caption weights.
+
+    The structure-aware caption encoder added several parameters.  Older
+    checkpoints therefore look loadable with ``strict=False`` but leave the new
+    caption branch randomly initialised.  Detect that case explicitly.
+    """
+    model_keys = set(model.state_dict().keys())
+    state_keys = set(state.keys())
+    missing_caption = sorted(k for k in model_keys - state_keys if k.startswith("caption_encoder."))
+    if missing_caption:
+        preview = ", ".join(missing_caption[:5])
+        raise RuntimeError(
+            "Checkpoint is missing caption encoder parameters introduced by the "
+            f"structure-aware encoder ({len(missing_caption)} keys, e.g. {preview}). "
+            "The caption branch changed and old checkpoints are not compatible; "
+            "retrain the caption branch or load a checkpoint saved with this model."
+        )
+    return model.load_state_dict(state, strict=strict)
+
+
 def save_checkpoint(
     path: str,
     model: nn.Module,
@@ -44,7 +65,7 @@ def load_checkpoint(
 ) -> dict:
     """恢复训练状态。返回 step 和 ema_state。"""
     checkpoint = torch.load(path, map_location=device, weights_only=False)
-    model.load_state_dict(checkpoint["model_state_dict"])
+    load_model_state(model, checkpoint["model_state_dict"])
 
     if optimizer is not None and "optimizer_state_dict" in checkpoint:
         optimizer.load_state_dict(checkpoint["optimizer_state_dict"])

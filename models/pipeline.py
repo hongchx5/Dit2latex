@@ -37,6 +37,7 @@ class DiTtolatexPipeline(nn.Module):
         perceptual_loss: Optional[PerceptualLoss],   # weight=0 时可为 None（不构建 VGG）
         perceptual_loss_weight: float = 0.1,
         cfg_dropout_rate: float = 0.1,
+        structure_loss_weight: float = 0.05,
         device: str = "cuda",
     ):
         super().__init__()
@@ -48,6 +49,7 @@ class DiTtolatexPipeline(nn.Module):
         self.perceptual_loss = perceptual_loss
         self.perceptual_loss_weight = perceptual_loss_weight
         self.cfg_dropout_rate = cfg_dropout_rate
+        self.structure_loss_weight = structure_loss_weight
         self.device = device
 
     # ── 训练前向 ─────────────────────────────────────────────────────
@@ -59,6 +61,9 @@ class DiTtolatexPipeline(nn.Module):
         I_t: torch.Tensor,
         caption_ids: torch.Tensor,
         caption_mask: torch.Tensor,
+        caption_depth: Optional[torch.Tensor] = None,
+        caption_roles: Optional[torch.Tensor] = None,
+        caption_types: Optional[torch.Tensor] = None,
     ) -> dict:
         """
         训练前向：计算扩散损失和感知损失。
@@ -69,9 +74,12 @@ class DiTtolatexPipeline(nn.Module):
             I_t:          目标手写图像 (B, 3, bucket_h, bucket_w)
             caption_ids:  (B, L) long，latex token id
             caption_mask: (B, L) bool，True=padding
+            caption_depth: (B, L) long，括号深度（可选）
+            caption_roles: (B, L, 6) long，结构角色 multi-hot（可选）
+            caption_types: (B, L) long，token 类型（可选）
 
         Returns:
-            dict with keys: 'loss', 'diff_loss', 'percep_loss'
+            dict with keys: 'loss', 'diff_loss', 'percep_loss', 'structure_loss'
         """
         B = I_p.shape[0]
 
@@ -84,8 +92,16 @@ class DiTtolatexPipeline(nn.Module):
 
         # 3. caption 编码（caption_encoder 为 None 时跳过，caption_seq=None）
         caption_seq = None
+        structure_aux = None
         if self.caption_encoder is not None:
-            caption_seq = self.caption_encoder(caption_ids, caption_mask)  # (B, L, 768)
+            caption_seq, structure_aux = self.caption_encoder(
+                caption_ids,
+                caption_mask,
+                depth_ids=caption_depth,
+                role_flags=caption_roles,
+                type_ids=caption_types,
+                return_aux=True,
+            )  # (B, L, 768)
 
         # 4. CFG dropout：统一 mask 同时丢弃风格、内容（z_p）、caption
         if self.training and self.cfg_dropout_rate > 0:
@@ -124,13 +140,39 @@ class DiTtolatexPipeline(nn.Module):
         else:
             percep_loss = torch.tensor(0.0, device=diff_loss.device)
 
+        # 10. 结构辅助损失：只对非 padding token 计算
+        structure_loss = torch.zeros((), device=diff_loss.device)
+        if structure_aux is not None and (caption_depth is not None or caption_roles is not None):
+            valid = ~caption_mask
+            if valid.any():
+                target_depth = (
+                    caption_depth if caption_depth is not None
+                    else torch.zeros_like(caption_ids)
+                )[valid]
+                target_roles = (
+                    caption_roles if caption_roles is not None
+                    else torch.zeros((*caption_ids.shape, 6), dtype=torch.long, device=caption_ids.device)
+                )[valid].to(dtype=structure_aux["role_logits"].dtype)
+                depth_loss = F.cross_entropy(
+                    structure_aux["depth_logits"][valid], target_depth
+                )
+                role_loss = F.binary_cross_entropy_with_logits(
+                    structure_aux["role_logits"][valid], target_roles
+                )
+                structure_loss = depth_loss + role_loss
+
         # 总损失
-        total_loss = diff_loss + self.perceptual_loss_weight * percep_loss
+        total_loss = (
+            diff_loss
+            + self.perceptual_loss_weight * percep_loss
+            + self.structure_loss_weight * structure_loss
+        )
 
         return {
             "loss": total_loss,
             "diff_loss": diff_loss,
             "percep_loss": percep_loss,
+            "structure_loss": structure_loss,
         }
 
     # ── 无梯度解码辅助 ───────────────────────────────────────────────
@@ -148,11 +190,24 @@ class DiTtolatexPipeline(nn.Module):
     def encode_style(self, I_s):
         return self.style_encoder.encode(I_s)
 
-    def encode_caption(self, caption_ids: torch.Tensor, caption_mask: torch.Tensor):
+    def encode_caption(
+        self,
+        caption_ids: torch.Tensor,
+        caption_mask: torch.Tensor,
+        caption_depth: Optional[torch.Tensor] = None,
+        caption_roles: Optional[torch.Tensor] = None,
+        caption_types: Optional[torch.Tensor] = None,
+    ):
         """caption 编码；caption_encoder 为 None 时返回 None。"""
         if self.caption_encoder is None:
             return None
-        return self.caption_encoder(caption_ids, caption_mask)
+        return self.caption_encoder(
+            caption_ids,
+            caption_mask,
+            depth_ids=caption_depth,
+            role_flags=caption_roles,
+            type_ids=caption_types,
+        )
 
     # ── 单步去噪（DDIM 用）──────────────────────────────────────────
 

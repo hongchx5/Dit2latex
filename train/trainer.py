@@ -103,6 +103,7 @@ class Trainer:
 
         running_diff_loss = 0.0
         running_percep_loss = 0.0
+        running_structure_loss = 0.0
         running_steps = 0
 
         while self.global_step < total_steps:
@@ -110,19 +111,27 @@ class Trainer:
                 train_sampler.set_epoch(self.global_step)
 
             for batch in train_loader:
-                I_p, I_s, I_t, buckets, caption_ids, caption_mask = batch
+                (I_p, I_s, I_t, buckets, caption_ids, caption_mask,
+                 caption_depth, caption_roles, caption_types) = batch
 
                 I_p = I_p.to(self.device)
                 I_t = I_t.to(self.device)
                 caption_ids = caption_ids.to(self.device)
                 caption_mask = caption_mask.to(self.device)
+                caption_depth = caption_depth.to(self.device)
+                caption_roles = caption_roles.to(self.device)
+                caption_types = caption_types.to(self.device)
 
                 with torch.cuda.amp.autocast(enabled=self.amp_enabled, dtype=self.amp_dtype):
-                    outputs = self.model(I_p, I_s, I_t, caption_ids, caption_mask)
+                    outputs = self.model(
+                        I_p, I_s, I_t, caption_ids, caption_mask,
+                        caption_depth, caption_roles, caption_types,
+                    )
 
                 loss = outputs["loss"]
                 diff_loss = outputs["diff_loss"].item()
                 percep_loss = outputs["percep_loss"].item()
+                structure_loss = outputs.get("structure_loss", torch.zeros(())).item()
 
                 loss_finite = bool(torch.isfinite(loss))
                 if self.world_size > 1 and dist.is_available() and dist.is_initialized():
@@ -166,18 +175,23 @@ class Trainer:
 
                 running_diff_loss += diff_loss
                 running_percep_loss += percep_loss
+                running_structure_loss += structure_loss
                 running_steps += 1
 
                 if self.is_main and self.global_step % log_every == 0:
                     avg_diff = running_diff_loss / running_steps
                     avg_percep = running_percep_loss / running_steps
+                    avg_structure = running_structure_loss / running_steps
                     lr = self.scheduler.get_last_lr()[0]
 
                     self.writer.add_scalar("Loss/diffusion", avg_diff, self.global_step)
                     self.writer.add_scalar("Loss/perceptual", avg_percep, self.global_step)
+                    self.writer.add_scalar("Loss/structure", avg_structure, self.global_step)
                     self.writer.add_scalar(
                         "Loss/total",
-                        avg_diff + cfg.perceptual_loss_weight * avg_percep,
+                        avg_diff
+                        + cfg.perceptual_loss_weight * avg_percep
+                        + self.config.model.caption.structure_loss_weight * avg_structure,
                         self.global_step,
                     )
                     self.writer.add_scalar("Train/lr", lr, self.global_step)
@@ -187,6 +201,7 @@ class Trainer:
 
                     running_diff_loss = 0.0
                     running_percep_loss = 0.0
+                    running_structure_loss = 0.0
                     running_steps = 0
                     self.window_skipped = 0
 
@@ -199,6 +214,7 @@ class Trainer:
                     }
                     if cfg.perceptual_loss_weight > 0:
                         postfix["percep"] = f"{percep_loss:.4f}"
+                    postfix["struct"] = f"{structure_loss:.4f}"
                     pbar.set_postfix(postfix)
                     pbar.update(1)
 
@@ -229,18 +245,27 @@ class Trainer:
         total_val_loss = 0.0
         total_val_diff = 0.0
         total_val_percep = 0.0
+        total_val_structure = 0.0
         num_batches = 0
         with torch.no_grad():
-            for I_p, I_s, I_t, buckets, caption_ids, caption_mask in val_loader:
+            for (I_p, I_s, I_t, buckets, caption_ids, caption_mask,
+                 caption_depth, caption_roles, caption_types) in val_loader:
                 I_p = I_p.to(self.device)
                 I_t = I_t.to(self.device)
                 caption_ids = caption_ids.to(self.device)
                 caption_mask = caption_mask.to(self.device)
+                caption_depth = caption_depth.to(self.device)
+                caption_roles = caption_roles.to(self.device)
+                caption_types = caption_types.to(self.device)
                 with torch.cuda.amp.autocast(enabled=self.amp_enabled, dtype=self.amp_dtype):
-                    outputs = self.pipeline(I_p, I_s, I_t, caption_ids, caption_mask)
+                    outputs = self.pipeline(
+                        I_p, I_s, I_t, caption_ids, caption_mask,
+                        caption_depth, caption_roles, caption_types,
+                    )
                 total_val_loss += outputs["loss"].item()
                 total_val_diff += outputs["diff_loss"].item()
                 total_val_percep += outputs["percep_loss"].item()
+                total_val_structure += outputs.get("structure_loss", torch.zeros(())).item()
                 num_batches += 1
                 if num_batches >= 20:
                     break
@@ -248,12 +273,15 @@ class Trainer:
         avg_loss = total_val_loss / max(1, num_batches)
         avg_diff = total_val_diff / max(1, num_batches)
         avg_percep = total_val_percep / max(1, num_batches)
+        avg_structure = total_val_structure / max(1, num_batches)
 
         self.writer.add_scalar("Val/loss", avg_loss, self.global_step)
         self.writer.add_scalar("Val/diffusion", avg_diff, self.global_step)
         self.writer.add_scalar("Val/perceptual", avg_percep, self.global_step)
+        self.writer.add_scalar("Val/structure", avg_structure, self.global_step)
 
-        print(f"\n[Step {self.global_step}] Val loss: {avg_loss:.6f} (diff: {avg_diff:.4f}, percep: {avg_percep:.4f})")
+        print(f"\n[Step {self.global_step}] Val loss: {avg_loss:.6f} "
+              f"(diff: {avg_diff:.4f}, percep: {avg_percep:.4f}, struct: {avg_structure:.4f})")
         self.pipeline.load_state_dict(backup)
         self.pipeline.train()
 

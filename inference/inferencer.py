@@ -19,10 +19,12 @@ from PIL import Image
 
 from config.config_loader import Config
 from models.pipeline import DiTtolatexPipeline
-from models.caption_encoder import build_vocab, encode_caption_string
+from models.caption_encoder import build_vocab
+from data.latex_tokenizer import encode_caption
 from diffusion.ddim import ddim_sample
 from data.buckets import fit_size_to_patch_budget, bucket_transform_pil, bucket_transform_tensor
 from data.transforms import tensor_to_pil
+from train.checkpoint import load_model_state
 
 
 class Inferencer:
@@ -41,7 +43,7 @@ class Inferencer:
         """加载 DiT/可训练参数的权重。"""
         ckpt = torch.load(path, map_location=self.device, weights_only=False)
         state = ckpt.get("model_state_dict", ckpt)
-        self.pipeline.load_state_dict(state, strict=False)
+        load_model_state(self.pipeline, state, strict=False)
         print(f"Loaded weights from {path}")
 
     def _load_content(self, print_image: Union[str, Image.Image, torch.Tensor]):
@@ -86,10 +88,21 @@ class Inferencer:
         if caption is None or caption.strip() == "":
             return (torch.zeros(1, 1, D, device=self.device),
                     torch.zeros(1, 1, dtype=torch.bool, device=self.device))
-        ids = encode_caption_string(caption.strip(), self.token2id)
-        ids_t = torch.tensor([ids], dtype=torch.long, device=self.device)
-        mask_t = torch.zeros(1, len(ids), dtype=torch.bool, device=self.device)
-        seq = self.pipeline.encode_caption(ids_t, mask_t)
+        enc = encode_caption(
+            caption.strip(),
+            self.token2id,
+            max_len=self.config.model.caption.max_len,
+            max_depth=self.config.model.caption.max_depth,
+        )
+        if not enc.token_ids:
+            return (torch.zeros(1, 1, D, device=self.device),
+                    torch.zeros(1, 1, dtype=torch.bool, device=self.device))
+        ids_t = torch.tensor([enc.token_ids], dtype=torch.long, device=self.device)
+        depth_t = torch.tensor([enc.depth_ids], dtype=torch.long, device=self.device)
+        roles_t = torch.tensor([enc.role_flags], dtype=torch.long, device=self.device)
+        types_t = torch.tensor([enc.type_ids], dtype=torch.long, device=self.device)
+        mask_t = torch.zeros(1, len(enc.token_ids), dtype=torch.bool, device=self.device)
+        seq = self.pipeline.encode_caption(ids_t, mask_t, depth_t, roles_t, types_t)
         return seq, mask_t
 
     @torch.no_grad()

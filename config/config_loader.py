@@ -53,8 +53,12 @@ class StyleEncoderConfig:
 @dataclass
 class CaptionConfig:
     enabled: bool = True
-    num_layers: int = 2
+    num_layers: int = 4
     max_len: int = 256
+    dropout: float = 0.1
+    max_depth: int = 8
+    use_rope: bool = True
+    structure_loss_weight: float = 0.05
 
 
 @dataclass

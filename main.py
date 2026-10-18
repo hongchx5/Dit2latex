@@ -85,6 +85,10 @@ def build_pipeline(config: Config) -> DiTtolatexPipeline:
             hidden_dim=config.model.style_encoder.feature_dim,
             max_len=config.model.caption.max_len,
             num_layers=config.model.caption.num_layers,
+            num_heads=config.model.dit.num_heads,
+            dropout=config.model.caption.dropout,
+            max_depth=config.model.caption.max_depth,
+            use_rope=config.model.caption.use_rope,
         ).to(device)
 
     noise_schedule = NoiseSchedule(
@@ -107,6 +111,7 @@ def build_pipeline(config: Config) -> DiTtolatexPipeline:
         perceptual_loss=perceptual_loss,
         perceptual_loss_weight=config.training.perceptual_loss_weight,
         cfg_dropout_rate=config.training.cfg_dropout_rate,
+        structure_loss_weight=config.model.caption.structure_loss_weight,
         device=device,
     )
 
@@ -158,6 +163,8 @@ def _build_train_dataset(config: Config) -> HandwrittenFormulaDataset:
         caption_path=config.data.caption_path,
         dictionary_path=config.data.dictionary_path,
         use_caption=config.model.caption.enabled,
+        caption_max_len=config.model.caption.max_len,
+        caption_max_depth=config.model.caption.max_depth,
     )
 
 
@@ -321,7 +328,7 @@ def main():
     infer_parser.add_argument("--style_path", type=str, required=True, help="Style reference image path")
     infer_parser.add_argument("--output", type=str, default="output.png", help="Output image path")
     infer_parser.add_argument("--caption", type=str, default=None,
-                              help="Optional latex formula string (space-split tokens)")
+                              help="Optional latex formula string (compact or space-separated tokens)")
     infer_parser.add_argument("--restore_size", action="store_true",
                               help="Restore output to original print image size")
 
