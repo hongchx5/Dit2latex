@@ -75,12 +75,18 @@ class DiT(nn.Module):
         use_caption: bool = True,
         local_enhance: bool = False,
         local_enhance_kernel: int = 3,
+        attention_pattern: str = "local_shift_global",
+        window_size: tuple = (8, 8),
     ):
         super().__init__()
         self.latent_dim = latent_dim
         self.out_channels = out_channels
         self.patch_size = patch_size
         self.use_caption = use_caption
+        if attention_pattern not in ("local_shift_global", "global"):
+            raise ValueError(f"Unknown attention_pattern: {attention_pattern}")
+        self.attention_pattern = attention_pattern
+        self.window_size = tuple(window_size)
         # caption 特征维度默认跟随 hidden_dim（CaptionEncoder 输出维度 = hidden_dim）
         if caption_dim is None:
             caption_dim = hidden_dim
@@ -119,8 +125,11 @@ class DiT(nn.Module):
                 caption_dim=caption_dim,
                 dropout=dropout,
                 use_caption=use_caption,
+                attention_type=("global" if attention_pattern == "global" else
+                                ("local", "shifted_local", "global")[i % 3]),
+                window_size=self.window_size,
             )
-            for _ in range(depth)
+            for i in range(depth)
         ])
 
         # 输出头
@@ -206,7 +215,7 @@ class DiT(nn.Module):
 
         # 逐层处理
         for block in self.blocks:
-            x = block(x, c, f_s_seq, caption_seq, caption_mask, coords)
+            x = block(x, c, f_s_seq, caption_seq, caption_mask, coords, grid_h, grid_w)
 
         # 输出头
         x = self.final_norm(x)

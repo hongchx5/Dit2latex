@@ -40,6 +40,8 @@ class DiTBlock(nn.Module):
         caption_dim: int = 768,      # caption 序列特征维度（= hidden_dim）
         dropout: float = 0.0,
         use_caption: bool = True,
+        attention_type: str = "global",
+        window_size: tuple = (8, 8),
     ):
         super().__init__()
         self.use_caption = use_caption
@@ -49,7 +51,8 @@ class DiTBlock(nn.Module):
         self.adaln = AdaLNZero(cond_dim=cond_dim, hidden_dim=hidden_dim, num_groups=num_groups)
 
         # Self-Attention（2D RoPE）
-        self.self_attn = SelfAttention(hidden_dim, num_heads, dropout=dropout)
+        self.self_attn = SelfAttention(hidden_dim, num_heads, dropout=dropout,
+                                       attention_type=attention_type, window_size=window_size)
 
         # Style Cross-Attention（K/V 来自风格序列）
         self.cross_attn = CrossAttention(hidden_dim, context_dim, num_heads, dropout=dropout)
@@ -71,6 +74,8 @@ class DiTBlock(nn.Module):
         caption_seq: torch.Tensor,
         caption_mask: torch.Tensor,
         coords: torch.Tensor,
+        grid_h: int = None,
+        grid_w: int = None,
     ) -> torch.Tensor:
         """
         Args:
@@ -95,7 +100,7 @@ class DiTBlock(nn.Module):
              s3, sc3, g3) = self.adaln(c)  # MLP
 
         # Self-Attention 路径（2D RoPE）
-        x = x + g1.unsqueeze(1) * self.self_attn(modulate(x, s1, sc1), coords)
+        x = x + g1.unsqueeze(1) * self.self_attn(modulate(x, s1, sc1), coords, grid_h, grid_w)
 
         # Style Cross-Attention 路径
         x = x + g2.unsqueeze(1) * self.cross_attn(modulate(x, s2, sc2), f_s_seq)

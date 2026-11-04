@@ -33,6 +33,8 @@ class DiTConfig:
     out_channels: int = 8
     latent_dim: int = 4
     use_grid_cond: bool = False
+    attention_pattern: str = "local_shift_global"
+    window_size: list[int] = field(default_factory=lambda: [8, 8])
     local_enhance: LocalEnhanceConfig = field(default_factory=LocalEnhanceConfig)
 
 
@@ -67,7 +69,7 @@ class ModelConfig:
 
 @dataclass
 class FitConfig:
-    max_patch: int = 192
+    max_patch: int = 512
     # 以下三个字段由 Config.__post_init__ 自动推导，YAML 中写什么都以推导值为准。
     patch_size: int = 16          # = vae.f * dit.patch_size（内容图像素级 patch）
     latent_patch_size: int = 2    # = dit.patch_size（DiT latent 级 patch）

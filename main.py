@@ -74,6 +74,8 @@ def build_pipeline(config: Config) -> DiTtolatexPipeline:
         use_caption=config.model.caption.enabled,
         local_enhance=config.model.dit.local_enhance.enabled,
         local_enhance_kernel=config.model.dit.local_enhance.kernel_size,
+        attention_pattern=config.model.dit.attention_pattern,
+        window_size=config.model.dit.window_size,
     ).to(device)
 
     caption_enc = None
