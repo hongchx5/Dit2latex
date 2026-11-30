@@ -136,3 +136,30 @@ class DiTtolatexPipeline(nn.Module):
         if self.caption_encoder is None:
             return None
         return self.caption_encoder(caption_ids, caption_mask)
+
+    def predict_noise(
+        self,
+        z_t_prime: torch.Tensor,
+        f_s_pooled: torch.Tensor,
+        f_s_seq: torch.Tensor,
+        caption_seq: torch.Tensor,
+        caption_mask: torch.Tensor,
+        t_scalar: float,
+        t_tensor: torch.Tensor,
+    ) -> torch.Tensor:
+        """
+        预测噪声 ε̂（CFG 由 ddim_sample 在外部组织）。
+
+        Args:
+            z_t_prime:    (B, 8, latent_h, latent_w)
+            f_s_pooled:   (B, 768)
+            f_s_seq:      (B, M, 768)
+            caption_seq:  (B, L, 768)
+            caption_mask: (B, L) bool
+            t_scalar:     时间步标量（保留兼容）
+            t_tensor:     (B,) 时间步
+
+        Returns:
+            noise_pred: (B, 4, latent_h, latent_w)
+        """
+        return self.dit(z_t_prime, f_s_seq, f_s_pooled, caption_seq, caption_mask, t_tensor)
