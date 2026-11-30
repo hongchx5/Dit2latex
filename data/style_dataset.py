@@ -110,7 +110,7 @@ def build_writer_index(data_roots: Union[str, List[str]]) -> Tuple[StyleImageDat
     )
     writer_to_indices: Dict[int, List[int]] = defaultdict(list)
     content_to_indices: Dict[str, List[int]] = defaultdict(list)
-    for idx, (path, writer_id, _) in enumerate(ds.samples):
+    for idx, (path, writer_id) in enumerate(ds.samples):
         writer_to_indices[writer_id].append(idx)
         content_to_indices[Path(path).stem].append(idx)
     return ds, dict(writer_to_indices), dict(content_to_indices)
@@ -138,7 +138,7 @@ class ContrastiveStyleDataset(Dataset):
 
         valid_indices = []
         for idx in range(len(self.base)):
-            path, writer_id, _ = self.base.samples[idx]
+            path, writer_id = self.base.samples[idx]
             stem = Path(path).stem
             same_content = self.content_to_indices.get(stem, [])
             hard_negs = [i for i in same_content if self.base.samples[i][1] != writer_id]
@@ -154,7 +154,7 @@ class ContrastiveStyleDataset(Dataset):
         return len(self.valid_indices)
 
     def _load(self, idx: int) -> torch.Tensor:
-        path, _, _ = self.base.samples[idx]
+        path, _ = self.base.samples[idx]
         with Image.open(path) as img:
             tensor, _ = preprocess_style_image(
                 img,
@@ -166,7 +166,7 @@ class ContrastiveStyleDataset(Dataset):
 
     def __getitem__(self, idx: int) -> Dict[str, Union[torch.Tensor, int]]:
         anchor_idx = self.valid_indices[idx]
-        path, writer_id, _ = self.base.samples[anchor_idx]
+        path, writer_id = self.base.samples[anchor_idx]
         stem = Path(path).stem
 
         same_writer = [i for i in self.writer_to_indices[writer_id] if i != anchor_idx]
@@ -297,7 +297,7 @@ class DINODataset(Dataset):
         return len(self.base)
 
     def __getitem__(self, idx: int) -> List[torch.Tensor]:
-        path, _, _ = self.base.samples[idx]
+        path, _ = self.base.samples[idx]
         with Image.open(path) as img:
             img = img.convert("RGB")
             crops = self.transform(img)
