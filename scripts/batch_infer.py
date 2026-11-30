@@ -32,11 +32,11 @@
 
 python scripts/batch_infer.py \
     --config config/default.yaml \
-    --checkpoint checkpoints/exp_002/checkpoint_step_0410000.pt \
-    --caption_file /home/user/data3/daxger9/HMER/latex_filling/val_dataset/generated_formulas.txt \
-    --content_dir /home/user/data3/daxger9/HMER/pdf2img/img/val_dataset/val_dataset-cambria \
-    --style  data/style1/18_em_3.png  data/style2/18_em_3.png \
-    --output_dir eval_output/exp_002/val_dataset/style1 eval_output/exp_002/val_dataset/style2
+    --checkpoint checkpoints/checkpoint_step_0450000.pt \
+    --caption_file /home/user/data3/daxger9/HMER/latex_filling/val_dataset2/generated_formulas.txt \
+    --content_dir /home/user/data3/daxger9/HMER/pdf2img/img/val_dataset2/val_dataset2-cambria \
+    --style  data/style22/18_em_3.png  data/style12/18_em_3.png  data/style2/18_em_3.png \
+    --output_dir eval_output/exp_0005/val_dataset2/style22 eval_output/exp_0005/val_dataset2/style12 eval_output/exp_0005/val_dataset2/style2
 """
 
 from __future__ import annotations

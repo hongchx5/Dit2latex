@@ -80,6 +80,8 @@ def build_pipeline(config: Config) -> DiTtolatexPipeline:
         latent_dim=config.model.dit.latent_dim,
         context_dim=config.model.style_encoder.feature_dim,
         use_caption=config.model.caption.enabled,
+        local_enhance=config.model.dit.local_enhance.enabled,
+        local_enhance_kernel=config.model.dit.local_enhance.kernel_size,
     ).to(device)
 
     caption_enc = None
@@ -124,7 +126,7 @@ def _make_exp_dir(base_log_dir: str, config_path: Optional[str] = None) -> str:
     ids = [
         int(m.group(1))
         for d in os.listdir(base_log_dir)
-        if (m := re.fullmatch(r"exp_(d+)", d)) and os.path.isdir(os.path.join(base_log_dir, d))
+        if (m := re.fullmatch(r"exp_(\d+)", d)) and os.path.isdir(os.path.join(base_log_dir, d))
     ]
     exp_id = max(ids, default=0) + 1
     exp_dir = os.path.join(base_log_dir, f"exp_{exp_id:04d}")
@@ -353,5 +355,7 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
 
 
