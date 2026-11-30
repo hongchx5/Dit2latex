@@ -19,7 +19,7 @@ import argparse
 import os
 from pathlib import Path
 from typing import List, Tuple
-
+import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -215,7 +215,7 @@ def build_optimizer(model: DINOStyleEncoder, lr: float, weight_decay: float) -> 
 
 def main():
     args = parse_args()
-    import math
+    
     os.makedirs(args.output_dir, exist_ok=True)
     device = torch.device(args.device if torch.cuda.is_available() else "cpu")
 

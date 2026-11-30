@@ -31,7 +31,7 @@ model:
     fg_threshold: 0.0
     num_heads: 12
     dropout: 0.0
-    stage_b_checkpoint: null  # 阶段 B style_encoder_final.pt 路径，阶段 C 初始化用
+    stage_b_checkpoint: "/home/user/data3/daxger9/HMER/FiT/checkpoints/style_dino/dino_backbone_final.pt"  # 阶段 B style_encoder_final.pt 路径，阶段 C 初始化用
 
   caption:
     enabled: true        # 是否载入 caption embed（false 则不创建 CaptionEncoder/caption cross-attn）
