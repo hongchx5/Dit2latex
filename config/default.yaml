@@ -8,13 +8,13 @@ model:
     num_heads: 12
     depth: 12
     mlp_ratio: 4.0
-    patch_size: 4
+    patch_size: 2
     in_channels: 8       # z_t' = [z_t; z_p] 拼接后的通道数
     out_channels: 8      # 输出去噪后的 8 通道，取前 4 通道作为噪声预测
     latent_dim: 4        # VAE 潜在空间通道数
     use_grid_cond: false # 是否在 AdaLN 中注入当前 grid_h/grid_w 条件
-    local_enhance:       # VAE 编码后、进入 DiT patch 前的轻量残差局部增强
-      enabled: true      # 关闭时完全不创建参数，等价于原模型
+    local_enhance:       # (应该有负面效果，直接关)VAE 编码后、进入 DiT patch 前的轻量残差局部增强
+      enabled: false      # 关闭时完全不创建参数，等价于原模型
       kernel_size: 3     # 深度卷积核大小；奇数，3 表示 3x3
 
   vae:
@@ -33,7 +33,7 @@ model:
     max_len: 256        # caption 最大 token 长度
 
 training:
-  total_steps: 450000
+  total_steps: 1500000
   # batch_size: 4          # 每步的 (I_p, I_s 组, I_t) 三元组数；FiT 下这是每个动态桶内的 batch_size
   lr: 2.0e-5
   weight_decay: 1.0e-4
@@ -45,7 +45,7 @@ training:
   bucket_steps: 500      # 一个动态桶连续训练的步数，之后随机换桶
   val_every: 1000
   log_every: 50
-  save_every: 10000        # 不改；配合 save_max 控制磁盘占用
+  save_every: 50000        # 不改；配合 save_max 控制磁盘占用
   save_max: 5              # 只保留最近 5 个周期性 checkpoint（final 不参与清理，0=不限）
   nan_abort_steps: 50      # 连续多少步 loss 非有限就中止训练（防静默空转）
   checkpoint_dir: "./checkpoints"
@@ -64,7 +64,7 @@ data:
   data_root: "./data"
   image_size: 256              # 旧版正方形边长（兼容保留，分桶模式下不使用）
   fit:
-    max_patch: 256            # 单张图 patch token 总数上限
+    max_patch: 384           # 单张图 patch token 总数上限
     # 下面三个字段由 model.vae.f 与 model.dit.patch_size 自动推导，
     # 这里写的值仅作默认展示，加载配置时会被覆盖：
     #   patch_size        = vae.f * dit.patch_size
@@ -73,7 +73,7 @@ data:
     patch_size: 16
     latent_patch_size: 2
     multiple: 16
-    min_height: 64             # 缩放后高度低于此值的图丢弃
+    min_height: 40             # 缩放后高度低于此值的图丢弃
     batch_size: 4              # 每个动态桶的 batch 大小
     drop_last: true            # 桶内尾部不足一个 batch 时是否丢弃
     seed: 42                    # batch 洗牌种子
@@ -91,11 +91,11 @@ data:
 mode:
   offline_test: false   # true 时用简单层替换所有预训练模块
   seed: 42
-  device: "cuda:1"         # "cuda", "cpu"
+  device: "cuda:0"         # "cuda", "cpu"
 
 distributed:
-  enabled: true      # true 时启用多卡 DDP 训练（自动按下方 gpus 列表 spawn 多进程）
-  gpus: ["cuda:0","cuda:1"]   # 参与训练的 GPU 列表（每个 GPU 一个训练进程）
+  enabled: false      # true 时启用多卡 DDP 训练（自动按下方 gpus 列表 spawn 多进程）
+  gpus: ["cuda:0"]   # 参与训练的 GPU 列表（每个 GPU 一个训练进程）
   backend: "nccl"       # 分布式后端（单机多卡用 nccl）
 
 

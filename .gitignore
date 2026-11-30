@@ -9,5 +9,6 @@ __pycache__/
 eval_output/
 _diag/
 .workbuddy/
+md文档/
 训练NaN排查报告.md
 命令.md
